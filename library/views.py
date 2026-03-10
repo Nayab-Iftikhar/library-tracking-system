@@ -11,7 +11,7 @@ class AuthorViewSet(viewsets.ModelViewSet):
     serializer_class = AuthorSerializer
 
 class BookViewSet(viewsets.ModelViewSet):
-    queryset = Book.objects.all()
+    queryset = Book.objects.select_related('author').all()
     serializer_class = BookSerializer
 
     @action(detail=True, methods=['post'])
@@ -46,9 +46,44 @@ class BookViewSet(viewsets.ModelViewSet):
         return Response({'status': 'Book returned successfully.'}, status=status.HTTP_200_OK)
 
 class MemberViewSet(viewsets.ModelViewSet):
+
     queryset = Member.objects.all()
     serializer_class = MemberSerializer
+    @action(details=False, methods=['get'])
+    def top_active(self, request):
+        top_members = Member.objects.annotate(active_loans=Count("loan", filter=Q(loan__is_returned=False))).order_by('-active_loans')[:5]
+        result = []
+        for member in top_members:
+            result.append({
+                'id': member.id,
+                'name': member.user.username,
+                'email': member.email,
+                'active_loans': member.active_loans
+            })
+        return Response(result)
 
 class LoanViewSet(viewsets.ModelViewSet):
-    queryset = Loan.objects.all()
+    queryset = Loan.objects.select_related('book', 'member').all()
     serializer_class = LoanSerializer
+
+    @action(details=True, methods=['post'])
+    def extend_due_date(self, request, pk=None):
+        loan = self.get_object()
+        additional_days = request.data.get('additional_days')
+
+        try:
+            additional_days = int(additional_days)
+            if additional_days <= 0:
+                return Response({'error': 'Additional days must be a positive integer.'}, status=status.HTTP_400_BAD_REQUEST)
+        except(TypeError, ValueError):
+            return Response({'error': 'Invalid additional days value.'}, status=status.HTTP_400_BAD_REQUEST)
+        
+        if loan.due_date < timezone.now().date():
+            return Response({'error': 'Cannot extend due date for overdue loans.'}, status=status.HTTP_400_BAD_REQUEST)
+        
+        loan.due_date += timezone.timedelta(days=additional_days)
+        loan.save()
+
+        serializer = self.get_serializer(loan)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
